@@ -13,10 +13,44 @@ function today() {
 }
 const API_URL = 'https://script.google.com/macros/s/AKfycbyNeUD3ubum7t2LIOn_v7-bRlLcYBkuBWvxD4M8LiLAOs-ZCYtfhPUih7m_0ZeR4nM/exec';
 let tasks = [], view = 'chart', before, editId, busy = false, session = '';
-for (const [k,v] of Object.entries(cats)) {
-  $('category').add(new Option(v,k));
-  form.elements.category.add(new Option(v,k));
+const palette = ['#086b87','#b8427c','#557429','#6450b9','#9c5426','#14766c'];
+const categories = new Map(Object.entries(cats));
+const categorySelect = form.elements.category;
+let canCreateCategory = false;
+
+function loadCategories(names) {
+  canCreateCategory = Array.isArray(names);
+  categories.clear();
+  for (const [key,name] of Object.entries(cats)) categories.set(key,name);
+  for (const name of names || []) {
+    if (typeof name !== 'string' || !name.trim() || name.length>40) throw new Error();
+    const id = 'custom:'+name;
+    categories.set(id,name);
+    let hash=0;
+    for(const c of name) hash=(hash*31+c.codePointAt(0))>>>0;
+    colors[id]=palette[hash%palette.length];
+  }
+  const filter=$('category'), previous=filter.value;
+  filter.replaceChildren(new Option('全カテゴリ',''));
+  for (const [id,name] of categories) filter.add(new Option(name,id));
+  if(categories.has(previous)) filter.value=previous;
+  if (!editor.open) refreshCategoryOptions();
 }
+
+function refreshCategoryOptions() {
+  categorySelect.replaceChildren();
+  for (const [id,name] of categories) categorySelect.add(new Option(name,id));
+  categorySelect.add(new Option('＋ 新しいカテゴリを追加','new'));
+}
+
+function toggleCategoryInput() {
+  const creating = categorySelect.value==='new';
+  $('newCategoryLabel').hidden=!creating;
+  $('newCategory').required=creating;
+  $('editError').textContent='';
+  if(creating) $('newCategory').focus();
+}
+categorySelect.onchange=toggleCategoryInput;
 for (const [k,v] of Object.entries(states)) form.elements.status.add(new Option(v,k));
 
 function stats() {
@@ -30,7 +64,7 @@ function stats() {
     ${next?esc(next.title)+'（'+format(next.endDate)+'）':''}</article>`;
 }
 function title(t) {
-  return `<em style="color:${colors[t.category]}">${cats[t.category]}</em> ${esc(t.title)}${t.milestone?' ◆':''}`;
+  return `<em style="color:${colors[t.category]}">${esc(categories.get(t.category))}</em> ${esc(t.title)}${t.milestone?' ◆':''}`;
 }
 function dates(t) {
   return t.startDate || t.endDate ? format(t.startDate)+' 〜 '+format(t.endDate) : '期間未設定';
@@ -146,11 +180,13 @@ function clearBoard(message) {
   $('signIn').hidden = false;
   tasks = [];
   before = undefined;
+  loadCategories([]);
   editor.close();
   form.reset();
   $('main').replaceChildren();
   $('stats').replaceChildren();
   $('who').replaceChildren();
+  refreshCategoryOptions();
   $('category').value = '';
   $('account').textContent = $('copied').textContent = $('sync').textContent = '';
   $('board').hidden = $('logout').hidden = true;
@@ -229,7 +265,12 @@ async function request(action, data={}) {
       return;
     }
     if (Array.isArray(result.tasks)) {
-      if (!result.tasks.every(t => Number.isInteger(t.progress) && t.progress >= 0 && t.progress <= 100 && Object.hasOwn(cats,t.category) && Object.hasOwn(states,t.status))) throw new Error();
+      loadCategories(result.categories);
+      if (!result.tasks.every(t => Number.isInteger(t.progress) && t.progress >= 0 && t.progress <= 100 && categories.has(t.category) && Object.hasOwn(states,t.status))) throw new Error();
+      if (!result.error && action==='add') {
+        $('category').value='';
+        $('who').value='';
+      }
       tasks = result.tasks;
       render();
     }
@@ -258,7 +299,9 @@ function openTask(t) {
   if (busy) return;
   before = t;
   editId = t ? t.id : crypto.randomUUID();
+  refreshCategoryOptions();
   form.reset();
+  if(!t && $('category').value) categorySelect.value=$('category').value;
   if(t) for(const el of form.elements) {
     if(!el.name) continue;
     if(el.type==='checkbox') el.checked=t[el.name];
@@ -267,11 +310,25 @@ function openTask(t) {
   $('heading').textContent=t?'タスク編集':'タスク追加';
   $('del').hidden=!t;
   $('editError').textContent='';
+  toggleCategoryInput();
   editor.showModal();
 }
 form.onsubmit = e=>{
   e.preventDefault();
   const task = Object.fromEntries(new FormData(form));
+  if(task.category==='new') {
+    const name=$('newCategory').value.trim().normalize('NFC');
+    if (!name || name.length>40) {
+      $('editError').textContent='カテゴリ名は1〜40文字で入力してください。';
+      return;
+    }
+    const match=[...categories].find(([,v])=>v.normalize('NFKC').toLowerCase()===name.normalize('NFKC').toLowerCase());
+    if (!match && !canCreateCategory) {
+      $('editError').textContent='新しいカテゴリの追加には、管理者による GAS の更新が必要です。';
+      return;
+    }
+    task.category=match ? match[0] : 'custom:'+name;
+  }
   task.title=task.title.trim();
   task.assignee=task.assignee.trim();
   task.progress=Number(task.progress);

@@ -17,7 +17,15 @@ function mockApi(path='gas/Code.gs') {
     getDataRange(){return {getDisplayValues:()=>rows}},
     deleteRow(row){rows.splice(row-1,1)}
   };
-  const book = {getOwner:()=>({getEmail:()=>'owner@example.com'}),getId:()=>1,getSheets:()=>[sheet],getSheetByName:()=>sheet};
+  let categoryTab;
+  const book = {
+    insertSheet(name) {
+      assert.equal(name,'Categories');
+      const values=[];
+      categoryTab={appendRow:r=>values.push(r),getDataRange:()=>({getDisplayValues:()=>values}),setFrozenRows(){},setColumnWidth(){}};
+      return categoryTab;
+    },
+    getOwner:()=>({getEmail:()=>'owner@example.com'}),getId:()=>1,getSheets:()=>[sheet],getSheetByName:name=>name==="Tasks"?sheet:categoryTab};
   const ctx = vm.createContext({
     PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k]??null,setProperty:(k,v)=>props[k]=v,deleteProperty:k=>delete props[k],getProperties:()=>({...props})})},
     LockService:{getScriptLock:()=>({waitLock(){},tryLock:()=>true,hasLock:()=>true,releaseLock(){}})},
@@ -71,9 +79,9 @@ if (require.main===module) {
   assert.equal(api('approve',pending).changed,false);
   const entry=api('list').members[0];
   assert.equal(api('approve',entry).changed,true);
-  assert.deepEqual(call({action:'list',session:guest}),{tasks:[]});
+  assert.deepEqual(call({action:'list',session:guest}),{tasks:[],categories:[]});
   const next=apply();
-  assert.deepEqual(call({action:'list',session:next}),{tasks:[]});
+  assert.deepEqual(call({action:'list',session:next}),{tasks:[],categories:[]});
   assert.deepEqual(call({action:'revoke',session:guest,...entry}),{error:'forbidden'});
   assert.equal(api('revoke',entry).changed,true);
   assert.deepEqual(call({action:'delete',session:guest}),{error:'forbidden'});
@@ -87,6 +95,16 @@ if (require.main===module) {
   assert.equal(after.progress,100);
   assert.equal(api('delete',{id,before:task}).error,'conflict');
   assert.deepEqual(api('delete',{id,before:after}).tasks,[]);
+  const addCategory=(id,name)=>api('add',{id,task:{...task,id,category:'custom:'+name}});
+  assert.equal(addCategory('1','   ').error,'invalid');
+  assert.equal(addCategory('1','x'.repeat(41)).error,'invalid');
+  assert.deepEqual(addCategory('1','設計ABC').categories,['設計ABC']);
+  const second=addCategory('2','設計ａｂｃ');
+  assert.deepEqual(second.categories,['設計ABC']);
+  assert.equal(second.tasks[1].category,'custom:設計ABC');
+  for (const before of second.tasks) api('delete',{id:before.id,before});
+  assert.deepEqual(api('list').categories,['設計ABC']);
+  assert.equal(addCategory('3','試験').tasks[0].category,'test');
   const expiring=call({action:'login',code:'owner'}).session;
   call.sessions.delete('login:'+expiring);
   assert.deepEqual(call({action:'list',session:expiring}),{error:'auth'});

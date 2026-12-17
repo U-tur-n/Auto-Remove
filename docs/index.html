@@ -9,7 +9,7 @@
 <title>チームプロジェクト進捗表（ガントチャート）</title>
 <link rel="stylesheet" href="style.css?v=4">
 <script src="https://accounts.google.com/gsi/client" defer></script>
-<script src="app.js?v=4" defer></script>
+<script src="app.js?v=5" defer></script>
 </head>
 <body>
 <header><div class="wrap flex">
@@ -70,6 +70,9 @@
 <div class="pair">
 <label>カテゴリ<select name="category"></select></label>
 <label>担当<input name="assignee" maxlength="100"></label>
+</div>
+<label id="newCategoryLabel" hidden>新しいカテゴリ名<input id="newCategory" maxlength="40" placeholder="例：設計レビュー"></label>
+<div class="pair">
 <label>開始日<input name="startDate" type="date" max="9999-12-31"></label>
 <label>期限<input name="endDate" type="date" max="9999-12-31"></label>
 <label>進捗率（%）<input name="progress" type="number" min="0" max="100" value="0" required></label>

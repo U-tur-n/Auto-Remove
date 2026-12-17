@@ -47,9 +47,57 @@ function require_(ok) {
   if (!ok) throw new Error('invalid');
 }
 
+const DEFAULT_NAMES = ['9軸（BNO）','姿勢表示','異常燃焼判定（CATO）','ハードウェア','試験'];
+
+function validCategory_(id) {
+  if (CATEGORIES.includes(id)) return true;
+  if (typeof id !== 'string' || !id.startsWith('custom:')) return false;
+  const name = id.slice(7);
+  return name.length > 0 && name.length <= 40 && name === name.trim() && !/[\x00-\x1f\x7f]/.test(name);
+}
+
+// Keep the catalog in the same spreadsheet, independent of task deletion.
+// Called under the script lock so simultaneous additions reuse the first spelling.
+function catalog_(book, tasks) {
+  const tab = book.getSheetByName('Categories');
+  const ids = new Set(tasks.map(t=>t.category).filter(id=>id.startsWith('custom:')));
+  if (tab) {
+    const [header,...rows] = tab.getDataRange().getDisplayValues();
+    require_(header && header[0]==='category');
+    for (const [id] of rows) {
+      if (id) {
+        require_(validCategory_(id) && id.startsWith('custom:'));
+        ids.add(id);
+      }
+    }
+  }
+  return [...ids].map(id=>id.slice(7));
+}
+
+function resolveCategory_(book, names, id) {
+  if (CATEGORIES.includes(id)) return id;
+  const name = id.slice(7).normalize('NFC');
+  const fold = text=>text.normalize('NFKC').toLowerCase();
+  const key = fold(name);
+  const index = DEFAULT_NAMES.findIndex(n=>fold(n)===key);
+  if (index>=0) return CATEGORIES[index];
+  const existing = names.find(n=>fold(n)===key);
+  if (existing) return 'custom:'+existing;
+  let tab = book.getSheetByName('Categories');
+  if (!tab) {
+    tab = book.insertSheet('Categories');
+    tab.appendRow(['category']);
+    tab.setFrozenRows(1);
+    tab.setColumnWidth(1,320);
+  }
+  tab.appendRow(['custom:'+name]);
+  names.push(name);
+  return 'custom:'+name;
+}
+
 function validate_(t) {
   require_(t && typeof t.id === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(t.id));
-  require_(CATEGORIES.includes(t.category) && STATES.includes(t.status));
+  require_(validCategory_(t.category) && STATES.includes(t.status));
   require_(typeof t.title === 'string' && t.title.trim() && t.title.length <= 300);
   require_(typeof t.assignee === 'string' && t.assignee.length <= 100);
   require_(typeof t.note === 'string' && t.note.length <= 5000);
@@ -223,17 +271,19 @@ function doPost(e) {
       const changed = decide_(props,req);
       return reply_({members:members_(props), changed});
     }
-    const sheet = SpreadsheetApp.openById(props.getProperty('SHEET_ID')).getSheetByName('Tasks');
+    const book = SpreadsheetApp.openById(props.getProperty('SHEET_ID'));
+    const sheet = book.getSheetByName('Tasks');
     let tasks = read_(sheet);
+    const categories = catalog_(book,tasks);
     if (req.action !== 'list') {
       const index = tasks.findIndex(t => t.id === req.id);
       // Compare only the row being edited, allowing independent edits elsewhere.
       if (req.action === 'add') {
-        if (index !== -1) return reply_({error:'conflict',tasks});
+        if (index !== -1) return reply_({error:'conflict',tasks,categories});
       } else {
         require_(['update','delete'].includes(req.action));
         if (index < 0 || !req.before || FIELDS.some(k => tasks[index][k] !== req.before[k])) {
-          return reply_({error:'conflict',tasks});
+          return reply_({error:'conflict',tasks,categories});
         }
       }
       if (req.action === 'delete') {
@@ -241,12 +291,13 @@ function doPost(e) {
       } else {
         const task = validate_(req.task);
         require_(req.id === task.id);
+        task.category = resolveCategory_(book,categories,task.category);
         write_(sheet, (index < 0 ? tasks.length : index) + 2, [task]);
       }
       SpreadsheetApp.flush();
       tasks = read_(sheet);
     }
-    return reply_(admin ? {tasks,members:members_(props)} : {tasks});
+    return reply_(admin ? {tasks,categories,members:members_(props)} : {tasks,categories});
   } catch (err) {
     return reply_({error:err.message === 'invalid' ? 'invalid' : 'server'});
   } finally {
