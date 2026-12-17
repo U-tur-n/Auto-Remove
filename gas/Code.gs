@@ -1,6 +1,4 @@
-// Standalone Google Apps Script (V8). Run setup once as the owner.
-// Paste the ID between /s/ and /exec from the Web App URL before running setup.
-const DEPLOYMENT_ID = '';
+// Run setup once as the owner. Keep credentials in Script Properties.
 // Set this to reuse an existing spreadsheet with a Tasks tab.
 const TARGET_SHEET_ID = '';
 const INITIAL = [];
@@ -13,7 +11,6 @@ function setup() {
   lock.waitLock(15000);
   try {
     const props = PropertiesService.getScriptProperties();
-    if (!/^[\w-]+$/.test(DEPLOYMENT_ID)) throw new Error('ウェブアプリの DEPLOYMENT_ID を設定してください。');
     let id = TARGET_SHEET_ID || props.getProperty('SHEET_ID');
     if (id) {
       const sheet = SpreadsheetApp.openById(id).getSheetByName('Tasks');
@@ -34,13 +31,13 @@ function setup() {
       id = book.getId();
     }
     props.setProperty('SHEET_ID', id);
-    const prefix = DEPLOYMENT_ID + '.';
-    const current = props.getProperty('TEAM_KEY') || '';
-    if (!current.startsWith(prefix) || current.length <= prefix.length) {
-      props.setProperty('TEAM_KEY', prefix + Utilities.getUuid());
+    if (props.getProperty('EDITOR_EMAILS') === null) {
+      const owner = SpreadsheetApp.openById(id).getOwner();
+      if (!owner || !owner.getEmail()) throw new Error('EDITOR_EMAILS を設定してください。');
+      props.setProperty('EDITOR_EMAILS', owner.getEmail().toLowerCase());
     }
-    console.log('https://docs.google.com/spreadsheets/d/' + id + '/edit');
-    console.log('共有キーは「プロジェクトの設定」→「スクリプト プロパティ」の TEAM_KEY です。');
+    props.deleteProperty('TEAM_KEY');
+    console.log(configured_(props) ? '認証設定を確認しました。' : 'Google OAuth と EDITOR_EMAILS の設定を確認してください。');
   } finally {
     lock.releaseLock();
   }
@@ -94,9 +91,52 @@ function reply_(data) {
   return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON);
 }
 
-// Public health checks must never return task data.
+// Only the server exchanges authorization codes. Never accept a browser-supplied
+// email address or access token as proof of identity.
+const PAGE_ORIGIN = 'https://u-tur-n.github.io';
+const SESSION_SECONDS = 3600;
+
+function editors_(props) {
+  return (props.getProperty('EDITOR_EMAILS') || '').toLowerCase().split(/[,;\s]+/).filter(Boolean);
+}
+
+function configured_(props) {
+  return !!(props.getProperty('GOOGLE_CLIENT_ID') && props.getProperty('GOOGLE_CLIENT_SECRET')
+    && props.getProperty('SHEET_ID') && editors_(props).length);
+}
+
 function doGet() {
-  return reply_({error:'auth'});
+  const props = PropertiesService.getScriptProperties();
+  if (!configured_(props)) return reply_({error:'setup'});
+  return reply_({clientId:props.getProperty('GOOGLE_CLIENT_ID')});
+}
+
+function login_(props, code) {
+  if (typeof code !== 'string' || !code || code.length > 4096) return reply_({error:'auth'});
+  const exchange = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', {
+    method:'post', followRedirects:false, muteHttpExceptions:true,
+    payload:{
+      code, client_id:props.getProperty('GOOGLE_CLIENT_ID'),
+      client_secret:props.getProperty('GOOGLE_CLIENT_SECRET'),
+      redirect_uri:PAGE_ORIGIN, grant_type:'authorization_code'
+    }
+  });
+  if (exchange.getResponseCode() !== 200) return reply_({error:'oauth'});
+  const token = JSON.parse(exchange.getContentText()).access_token;
+  if (!token) return reply_({error:'auth'});
+  const profile = UrlFetchApp.fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+    headers:{Authorization:'Bearer ' + token}, followRedirects:false, muteHttpExceptions:true
+  });
+  if (profile.getResponseCode() !== 200) return reply_({error:'auth'});
+  const user = JSON.parse(profile.getContentText());
+  if (!user.sub || user.email_verified !== true || typeof user.email !== 'string') {
+    return reply_({error:'auth'});
+  }
+  const email = user.email.toLowerCase();
+  if (!editors_(props).includes(email)) return reply_({error:'forbidden'});
+  const session = Utilities.getUuid() + Utilities.getUuid();
+  CacheService.getScriptCache().put('login:' + session, email, SESSION_SECONDS);
+  return reply_({session, email});
 }
 
 function doPost(e) {
@@ -105,9 +145,24 @@ function doPost(e) {
     require_(e.postData.contents.length < 60000);
     const req = JSON.parse(e.postData.contents);
     const props = PropertiesService.getScriptProperties();
-    const key = props.getProperty('TEAM_KEY');
-    if (!DEPLOYMENT_ID || !key || !key.startsWith(DEPLOYMENT_ID + '.') || key !== req.key) return reply_({error:'auth'});
+    if (!configured_(props)) return reply_({error:'setup'});
+    if (req.action === 'login') return login_(props, req.code);
+    if (typeof req.session !== 'string' || !/^[a-f0-9-]{72}$/.test(req.session)) {
+      return reply_({error:'auth'});
+    }
+    const cache = CacheService.getScriptCache();
+    const cacheKey = 'login:' + req.session;
+    if (req.action === 'logout') {
+      cache.remove(cacheKey);
+      return reply_({ok:true});
+    }
     if (!lock.tryLock(10000)) return reply_({error:'busy'});
+    const email = cache.get(cacheKey);
+    if (!email) return reply_({error:'auth'});
+    if (!editors_(props).includes(email)) {
+      cache.remove(cacheKey);
+      return reply_({error:'forbidden'});
+    }
     const sheet = SpreadsheetApp.openById(props.getProperty('SHEET_ID')).getSheetByName('Tasks');
     let tasks = read_(sheet);
     if (req.action !== 'list') {

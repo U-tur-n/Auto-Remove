@@ -3,7 +3,9 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 
 function mockApi(path='gas/Code.gs') {
-  const props = {}, rows = [];
+  const props = {GOOGLE_CLIENT_ID:'test.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET:'test-secret',TEAM_KEY:'legacy'}, rows = [];
+  const sessions = new Map();
+  const response = body=>({getResponseCode:()=>200,getContentText:()=>JSON.stringify(body)});
   const sheet = {
     setName(){return this}, setFrozenRows(){}, setColumnWidths(){}, setColumnWidth(){},
     getRange(row) {
@@ -15,25 +17,54 @@ function mockApi(path='gas/Code.gs') {
     getDataRange(){return {getDisplayValues:()=>rows}},
     deleteRow(row){rows.splice(row-1,1)}
   };
-  const book = {getId:()=>1,getSheets:()=>[sheet],getSheetByName:()=>sheet};
+  const book = {getOwner:()=>({getEmail:()=>'owner@example.com'}),getId:()=>1,getSheets:()=>[sheet],getSheetByName:()=>sheet};
   const ctx = vm.createContext({
-    PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k],setProperty:(k,v)=>props[k]=v})},
+    PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k]??null,setProperty:(k,v)=>props[k]=v,deleteProperty:k=>delete props[k]})},
     LockService:{getScriptLock:()=>({waitLock(){},tryLock:()=>true,hasLock:()=>true,releaseLock(){}})},
     ContentService:{MimeType:{JSON:1},createTextOutput:s=>({setMimeType:()=>JSON.parse(s)})},
-    Utilities:{getUuid:()=>'test-key'},
+    Utilities:{getUuid:require('node:crypto').randomUUID},
+    CacheService:{getScriptCache:()=>({
+      get:k=>sessions.get(k),put:(k,v,ttl)=>{assert.equal(ttl,3600);sessions.set(k,v)},remove:k=>sessions.delete(k)
+    })},
+    UrlFetchApp:{fetch:(url,options)=>{
+      if (url==='https://oauth2.googleapis.com/token') {
+        assert.equal(options.payload.client_secret,'test-secret');
+        assert.equal(options.payload.redirect_uri,'https://u-tur-n.github.io');
+        if (options.payload.code==='invalid') return {getResponseCode:()=>400};
+        return response({access_token:options.payload.code});
+      }
+      assert.equal(url,'https://openidconnect.googleapis.com/v1/userinfo');
+      const code=options.headers.Authorization.slice(7);
+      return response({sub:'google-account',email_verified:code!=='unverified',
+        email:code==='other'?'guest@example.com':'Owner@EXAMPLE.COM'});
+    }},
     SpreadsheetApp:{create:()=>book,openById:()=>book,flush(){}}
   });
-  vm.runInContext(fs.readFileSync(path,'utf8').replace("const DEPLOYMENT_ID = '';", "const DEPLOYMENT_ID = 'example';"),ctx);
+  vm.runInContext(fs.readFileSync(path,'utf8'),ctx);
   ctx.setup();
   ctx.setup();
-  assert.equal(ctx.doGet().error, 'auth');
-  return obj=>ctx.doPost({postData:{contents:JSON.stringify(obj)}});
+  assert.equal(props.TEAM_KEY,undefined);
+  assert.deepEqual(ctx.doGet(),{clientId:props.GOOGLE_CLIENT_ID});
+  const call=obj=>ctx.doPost({postData:{contents:JSON.stringify(obj)}});
+  return Object.assign(call,{props,sessions,config:ctx.doGet});
 }
 module.exports = mockApi;
 if (require.main===module) {
   const call = mockApi();
-  const api = (action,args={})=>call({action,key:'example.test-key',...args});
-  assert.equal(call({action:'list'}).error,'auth');
+  assert.equal(call.props.EDITOR_EMAILS,'owner@example.com');
+  for(const action of ['list','add','delete','update']) {
+    assert.deepEqual(call({action,email:'owner@example.com',key:'legacy'}),{error:'auth'});
+  }
+  assert.deepEqual(call({action:'login',code:'other',email:'owner@example.com'}),{error:'forbidden'});
+  assert.deepEqual(call({action:'login',code:'invalid'}),{error:'oauth'});
+  assert.deepEqual(call({action:'login',code:'unverified'}),{error:'auth'});
+  call.props.EDITOR_EMAILS += ', guest@example.com';
+  const guest=call({action:'login',code:'other'}).session;
+  assert.deepEqual(call({action:'list',session:guest}).tasks,[]);
+  call.props.EDITOR_EMAILS='owner@example.com';
+  assert.deepEqual(call({action:'delete',session:guest}),{error:'forbidden'});
+  const {session}=call({action:'login',code:'owner'});
+  const api = (action,args={})=>call({action,session,...args});
   assert.deepEqual(api('list').tasks,[]);
   const id='my-id',task={id,title:'Test',category:'test',assignee:'',note:'',startDate:'',endDate:'',milestone:false,progress:0,status:'not_started'};
   assert.equal(api('add',{id,task:{...task,startDate:'2026-02-30'}}).error,'invalid');
@@ -43,5 +74,13 @@ if (require.main===module) {
   assert.equal(after.progress,100);
   assert.equal(api('delete',{id,before:task}).error,'conflict');
   assert.deepEqual(api('delete',{id,before:after}).tasks,[]);
-  console.log('API mock tests passed');
+  const expiring=call({action:'login',code:'owner'}).session;
+  call.sessions.delete('login:'+expiring);
+  assert.deepEqual(call({action:'list',session:expiring}),{error:'auth'});
+  assert.equal(api('logout').ok,true);
+  assert.deepEqual(api('list'),{error:'auth'});
+  call.props.GOOGLE_CLIENT_SECRET='';
+  assert.deepEqual(call.config(),{error:'setup'});
+  assert.deepEqual(call({action:'login',code:'owner'}),{error:'setup'});
+  console.log('API and authorization tests passed');
 }

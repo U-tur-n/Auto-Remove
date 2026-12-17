@@ -3,7 +3,7 @@ const cats = {bno:'9軸（BNO）',attitude:'姿勢表示',cato:'異常燃焼判�
 const colors = {bno:'#3569cd',attitude:'#8151cc',cato:'#c4473d',hardware:'#b36a09',test:'#12826e'};
 const states = {not_started:'未着手',in_progress:'進行中',done:'完了',blocked:'停滞中'};
 const $ = id => document.getElementById(id);
-const form = $('edit'), editor = $('editor'), login = $('login');
+const form = $('edit'), editor = $('editor');
 const esc = value => String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const format = s => s ? esc(s.replaceAll('-','/')) : '未設定';
 const day = s => Date.parse(s)/86400000;
@@ -11,16 +11,8 @@ function today() {
   const now = new Date();
   return Date.UTC(now.getFullYear(),now.getMonth(),now.getDate())/86400000;
 }
-let tasks = [], view = 'chart', before, editId, busy = false, connected = false;
-const endpoint = /^https:\/\/script\.google\.com\/macros\/s\/([\w-]+)\/exec$/;
-let connection;
-function parseConnection(value) {
-  // Never select a secret's destination from the page URL.
-  if (endpoint.test(value)) return {url:value, readOnly:true};
-  const match = /^([\w-]+)\.([\w-]+)$/.exec(value);
-  if (!match) return null;
-  return {url:'https://script.google.com/macros/s/'+match[1]+'/exec', key:value, readOnly:false};
-}
+const API_URL = 'https://script.google.com/macros/s/AKfycbyNeUD3ubum7t2LIOn_v7-bRlLcYBkuBWvxD4M8LiLAOs-ZCYtfhPUih7m_0ZeR4nM/exec';
+let tasks = [], view = 'chart', before, editId, busy = false, session = '';
 for (const [k,v] of Object.entries(cats)) {
   $('category').add(new Option(v,k));
   form.elements.category.add(new Option(v,k));
@@ -90,36 +82,99 @@ function render() {
 }
 
 const errors = {
-  auth:'共有キーを確認してください。', busy:'他の操作を処理中です。少し待ってから再度お試しください。',
-  invalid:'入力内容またはシートの形式を確認してください。',server:'GAS 側の設定と実行履歴を確認してください。',
+  auth:'ログインの有効期限が切れました。もう一度ログインしてください。',
+  forbidden:'このアカウントにはアクセス権がありません。管理者に登録を依頼してください。',
+  setup:'管理者による Google ログインの設定が必要です。設定後に再読み込みしてください。',
+  oauth:'Google 認証に失敗しました。再度ログインするか、管理者に OAuth 設定の確認を依頼してください。',
+  busy:'他の操作を処理中です。少し待ってから再度お試しください。',
+  invalid:'入力内容またはシートの形式を確認してください。',
+  server:'GAS 側の設定と実行履歴を確認してください。',
   conflict:'このタスクはすでに変更されています。入力内容を控え、キャンセルして最新の状態を確認してください。'
 };
-async function request(action, data={}) {
-  if (busy || !connection || (connection.readOnly && action!=='list')) return;
-  busy = true;
-  const controls = document.querySelectorAll('button, #edit input, #edit textarea, #edit select, #login input');
-  controls.forEach(c=>c.disabled=true);
-  const message = editor.open ? $('editError') : connected ? $('sync') : $('loginError');
-  message.textContent = action==='list'?'読み込み中…':'保存中…';
-  $('sync').className = '';
-  const controller = new AbortController();
-  const timeout = setTimeout(()=>controller.abort(),30000);
+
+async function api(body) {
+  const options = {credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(30000)};
+  if (body) Object.assign(options, {
+    method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify(body)
+  });
+  const response = await fetch(API_URL, options);
+  if (!response.ok) throw new Error();
+  return response.json();
+}
+
+function clearBoard(message) {
+  session = '';
+  tasks = [];
+  before = undefined;
+  editor.close();
+  form.reset();
+  $('main').replaceChildren();
+  $('stats').replaceChildren();
+  $('who').replaceChildren();
+  $('category').value = '';
+  $('account').textContent = $('copied').textContent = $('sync').textContent = '';
+  $('board').hidden = $('logout').hidden = true;
+  $('welcome').hidden = false;
+  $('loginError').textContent = message;
+}
+
+async function initLogin() {
+  const button = $('signIn');
   try {
-    const options = {credentials:'omit', signal:controller.signal, cache:'no-store'};
-    if (!connection.readOnly) Object.assign(options, {
-      method:'POST',
-      headers:{'Content-Type':'text/plain;charset=UTF-8'},
-      body:JSON.stringify({action,key:connection.key,...data})
-    });
-    const response = await fetch(connection.url,options);
-    if (!response.ok) throw new Error();
-    const result = await response.json();
-    if (connection.readOnly && result.error==='auth') {
-      message.textContent='共有キーが必要です。管理者から受け取った TEAM_KEY を入力してください。';
+    const config = await api();
+    if (!config.clientId) {
+      $('loginError').textContent = errors.setup;
       return;
     }
-    if (result.error==='Unknown action') {
-      message.textContent='GAS が共有キーに未対応です。管理者にデプロイの更新を依頼してください。';
+    const client = google.accounts.oauth2.initCodeClient({
+      client_id:config.clientId, scope:'openid email', ux_mode:'popup',
+      include_granted_scopes:false, select_account:true,
+      callback:async response=>{
+        if (busy) return;
+        if (!response.code) {
+          $('loginError').textContent = errors.oauth;
+          return;
+        }
+        busy = button.disabled = true;
+        $('loginError').textContent = 'アカウントを確認中…';
+        try {
+          const result = await api({action:'login',code:response.code});
+          if (!result.session || result.error) {
+            $('loginError').textContent = errors[result.error] || errors.oauth;
+            return;
+          }
+          session = result.session;
+          $('account').textContent = result.email;
+        } catch {
+          $('loginError').textContent = '接続に失敗しました。通信環境を確認してください。';
+          return;
+        } finally {
+          busy = button.disabled = false;
+        }
+        await request('list');
+      },
+      error_callback:()=>{ $('loginError').textContent = 'ログイン画面を開き直してください。ポップアップの許可をご確認ください。'; }
+    });
+    button.onclick = ()=>client.requestCode();
+    button.disabled = false;
+    $('loginError').textContent = '';
+  } catch {
+    $('loginError').textContent = 'Google ログインを読み込めません。接続を確認して再読み込みしてください。';
+  }
+}
+
+async function request(action, data={}) {
+  if (busy || !session) return;
+  busy = true;
+  const controls = document.querySelectorAll('button, #edit input, #edit textarea, #edit select');
+  controls.forEach(c=>c.disabled=true);
+  const message = editor.open ? $('editError') : $('board').hidden ? $('loginError') : $('sync');
+  message.textContent = action==='list'?'読み込み中…':'保存中…';
+  $('sync').className = '';
+  try {
+    const result = await api({action,session,...data});
+    if (['auth','forbidden','setup'].includes(result.error)) {
+      clearBoard(errors[result.error]);
       return;
     }
     if (Array.isArray(result.tasks)) {
@@ -127,30 +182,21 @@ async function request(action, data={}) {
       tasks = result.tasks;
       render();
     }
-    if(result.error) {
+    if (result.error) {
       message.textContent = errors[result.error] || '処理に失敗しました。';
       if (message===$('sync')) message.className='error';
       return;
     }
-    if(!Array.isArray(result.tasks)) throw new Error();
-    connected = true;
-    login.reset();
+    if (!Array.isArray(result.tasks)) throw new Error();
     $('loginError').textContent = '';
-    $('readOnly').hidden = !connection.readOnly;
-    $('fields').disabled = $('add').hidden = $('save').hidden = $('invite').hidden = connection.readOnly;
-    if (connection.readOnly) {
-      $('help').textContent='タスクを選択すると詳細を確認できます。編集には認証対応の GAS と共有キーが必要です。';
-      $('cancel').textContent='閉じる';
-    }
     $('welcome').hidden = true;
     $('board').hidden = $('logout').hidden = false;
     editor.close();
     $('sync').textContent = '同期済み '+new Date().toLocaleTimeString('ja-JP');
   } catch {
     message.className = 'error';
-    message.textContent = action==='list'?'読み込めませんでした。通信環境、URL、GAS の公開設定を確認してください。':'保存結果を確認できません。更新して反映状況を確認してください。';
+    message.textContent = action==='list'?'読み込めませんでした。通信環境、GAS の公開設定を確認してください。':'保存結果を確認できません。更新して反映状況を確認してください。';
   } finally {
-    clearTimeout(timeout);
     controls.forEach(c=>c.disabled=false);
     busy = false;
   }
@@ -166,8 +212,8 @@ function openTask(t) {
     if(el.type==='checkbox') el.checked=t[el.name];
     else el.value=t[el.name];
   }
-  $('heading').textContent=connection.readOnly?'タスク詳細':t?'タスク編集':'タスク追加';
-  $('del').hidden=connection.readOnly || !t;
+  $('heading').textContent=t?'タスク編集':'タスク追加';
+  $('del').hidden=!t;
   $('editError').textContent='';
   editor.showModal();
 }
@@ -193,23 +239,18 @@ $('cancel').onclick=()=>editor.close();
 editor.oncancel=e=>{if(busy)e.preventDefault();};
 for(const v of ['list','chart']) $(v).onclick=()=>{view=v;render();};
 $('who').onchange=$('category').onchange=render;
-login.onsubmit=e=>{
-  e.preventDefault();
-  if (busy) return;
-  connection = parseConnection(login.elements.key.value.trim());
-  if (!connection) {
-    $('loginError').textContent='共有キーの全文、または旧版のウェブアプリ URL（末尾が /exec）を入力してください。';
-    return;
-  }
-  request('list');
+$('logout').onclick=async()=>{
+  const current = session;
+  clearBoard('');
+  try { await api({action:'logout',session:current}); } catch { /* Session expires on the server. */ }
 };
-$('logout').onclick=()=>{login.reset();location.reload();};
+initLogin();
 $('invite').onclick=async()=>{
   const url=location.origin+location.pathname;
   try {
     await navigator.clipboard.writeText(url);
-    $('copied').textContent='コピーしました。共有キーは別途お知らせください。';
+    $('copied').textContent='コピーしました。登録済みのアカウントで開けます。';
   } catch { $('copied').textContent=url; }
 };
 $('refresh').onclick=()=>request('list');
-setInterval(()=>{if(connected && !document.hidden && !editor.open && !busy) request('list');},60000);
+setInterval(()=>{if(session && !document.hidden && !editor.open && !busy) request('list');},60000);
