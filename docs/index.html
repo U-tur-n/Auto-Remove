@@ -7,7 +7,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'">
 <title>チームプロジェクト進捗表（ガントチャート）</title>
 <link rel="stylesheet" href="style.css">
-<script src="app.js" defer></script>
+<script src="app.js?v=2" defer></script>
 </head>
 <body>
 <header><div class="wrap flex">
@@ -19,14 +19,13 @@
 <div class="intro">
 <small>TEAM GANTT</small>
 <h2>進捗表に接続</h2>
-<p>チームの共有シートからタスクを読み込みます。管理者から受け取った接続情報を入力してください。</p>
+<p>チームの共有シートからタスクを読み込みます。管理者から受け取った共有キーを入力してください。</p>
 <form id="login">
-<label>GAS ウェブアプリの URL<input name="url" type="url" placeholder="https://script.google.com/macros/s/…/exec" required></label>
 <label>共有キー<input type="password" name="key" autocomplete="off" placeholder="TEAM_KEY" required></label>
 <p role="alert" id="loginError"></p>
 <button class="primary">接続する</button>
 </form>
-<p>共有キーはこのページを閉じると破棄されます。信頼できる管理者の URL だけを使用してください。</p>
+<p>共有キーはこのページを閉じると破棄されます。旧版の GAS をお使いの場合は、同じ欄にウェブアプリの URL を入力すると閲覧できます。</p>
 <a href="https://github.com/U-tur-n/Auto-Remove#readme" target="_blank" rel="noopener">管理者向けの設定手順 ↗</a>
 </div>
 <div class="sample" aria-hidden="true">
@@ -39,7 +38,7 @@
 </div></div>
 </section>
 <section id="board" hidden>
-<div class="flex"><h2>タスク概要</h2><span id="sync" role="status"></span><button id="refresh">更新</button></div>
+<div class="flex"><h2>タスク概要</h2><strong id="readOnly" hidden>閲覧専用</strong><span id="sync" role="status"></span><button id="refresh">更新</button></div>
 <div id="stats"></div>
 <div class="flex controls">
 <button id="chart">チャート</button><button id="list">期限順リスト</button>
@@ -48,13 +47,14 @@
 <button id="add" class="primary">＋ タスク追加</button>
 </div>
 <div id="main"></div>
-<p>タスクを選択して編集できます。◆ は節目、バーの濃い部分は進捗を示します。開始日と期限を設定するとバーが表示されます。</p>
+<p id="help">タスクを選択して編集できます。◆ は節目、バーの濃い部分は進捗を示します。開始日と期限を設定するとバーが表示されます。</p>
 <button id="invite">チーム用 URL をコピー</button> <span id="copied"></span>
 </section>
 </main>
 <dialog id="editor">
 <form id="edit">
 <h2 id="heading">タスク編集</h2>
+<fieldset id="fields" style="border:0;margin:0;padding:0;min-width:0">
 <label>タイトル<input name="title" maxlength="300" required></label>
 <div class="pair">
 <label>カテゴリ<select name="category"></select></label>
@@ -66,6 +66,7 @@
 </div>
 <label><input name="milestone" type="checkbox"> 節目（マイルストーン）</label>
 <label>メモ<textarea name="note" rows="3" maxlength="5000"></textarea></label>
+</fieldset>
 <p id="editError" role="alert"></p>
 <div class="flex"><button id="save" class="primary">保存</button><button id="cancel" type="button">キャンセル</button><button id="del" type="button">削除</button></div>
 </form>

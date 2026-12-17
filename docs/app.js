@@ -13,9 +13,13 @@ function today() {
 }
 let tasks = [], view = 'chart', before, editId, busy = false, connected = false;
 const endpoint = /^https:\/\/script\.google\.com\/macros\/s\/([\w-]+)\/exec$/;
-const deployment = new URLSearchParams(location.hash.slice(1)).get('gas');
-if (deployment && /^[\w-]+$/.test(deployment)) {
-  login.elements.url.value = 'https://script.google.com/macros/s/'+deployment+'/exec';
+let connection;
+function parseConnection(value) {
+  // Never select a secret's destination from the page URL.
+  if (endpoint.test(value)) return {url:value, readOnly:true};
+  const match = /^([\w-]+)\.([\w-]+)$/.exec(value);
+  if (!match) return null;
+  return {url:'https://script.google.com/macros/s/'+match[1]+'/exec', key:value, readOnly:false};
 }
 for (const [k,v] of Object.entries(cats)) {
   $('category').add(new Option(v,k));
@@ -91,7 +95,7 @@ const errors = {
   conflict:'このタスクはすでに変更されています。入力内容を控え、キャンセルして最新の状態を確認してください。'
 };
 async function request(action, data={}) {
-  if (busy) return;
+  if (busy || !connection || (connection.readOnly && action!=='list')) return;
   busy = true;
   const controls = document.querySelectorAll('button, #edit input, #edit textarea, #edit select, #login input');
   controls.forEach(c=>c.disabled=true);
@@ -101,13 +105,23 @@ async function request(action, data={}) {
   const controller = new AbortController();
   const timeout = setTimeout(()=>controller.abort(),30000);
   try {
-    const response = await fetch(login.elements.url.value,{
-      method:'POST',credentials:'omit',signal:controller.signal,
+    const options = {credentials:'omit', signal:controller.signal, cache:'no-store'};
+    if (!connection.readOnly) Object.assign(options, {
+      method:'POST',
       headers:{'Content-Type':'text/plain;charset=UTF-8'},
-      body:JSON.stringify({action,key:login.elements.key.value.trim(),...data})
+      body:JSON.stringify({action,key:connection.key,...data})
     });
+    const response = await fetch(connection.url,options);
     if (!response.ok) throw new Error();
     const result = await response.json();
+    if (connection.readOnly && result.error==='auth') {
+      message.textContent='共有キーが必要です。管理者から受け取った TEAM_KEY を入力してください。';
+      return;
+    }
+    if (result.error==='Unknown action') {
+      message.textContent='GAS が共有キーに未対応です。管理者にデプロイの更新を依頼してください。';
+      return;
+    }
     if (Array.isArray(result.tasks)) {
       if (!result.tasks.every(t => Number.isInteger(t.progress) && t.progress >= 0 && t.progress <= 100 && Object.hasOwn(cats,t.category) && Object.hasOwn(states,t.status))) throw new Error();
       tasks = result.tasks;
@@ -120,6 +134,14 @@ async function request(action, data={}) {
     }
     if(!Array.isArray(result.tasks)) throw new Error();
     connected = true;
+    login.reset();
+    $('loginError').textContent = '';
+    $('readOnly').hidden = !connection.readOnly;
+    $('fields').disabled = $('add').hidden = $('save').hidden = $('invite').hidden = connection.readOnly;
+    if (connection.readOnly) {
+      $('help').textContent='タスクを選択すると詳細を確認できます。編集には認証対応の GAS と共有キーが必要です。';
+      $('cancel').textContent='閉じる';
+    }
     $('welcome').hidden = true;
     $('board').hidden = $('logout').hidden = false;
     editor.close();
@@ -144,8 +166,8 @@ function openTask(t) {
     if(el.type==='checkbox') el.checked=t[el.name];
     else el.value=t[el.name];
   }
-  $('heading').textContent=t?'タスク編集':'タスク追加';
-  $('del').hidden=!t;
+  $('heading').textContent=connection.readOnly?'タスク詳細':t?'タスク編集':'タスク追加';
+  $('del').hidden=connection.readOnly || !t;
   $('editError').textContent='';
   editor.showModal();
 }
@@ -173,16 +195,17 @@ for(const v of ['list','chart']) $(v).onclick=()=>{view=v;render();};
 $('who').onchange=$('category').onchange=render;
 login.onsubmit=e=>{
   e.preventDefault();
-  if(!endpoint.test(login.elements.url.value)) {
-    $('loginError').textContent='末尾が /exec のウェブアプリ URL を入力してください。';
+  if (busy) return;
+  connection = parseConnection(login.elements.key.value.trim());
+  if (!connection) {
+    $('loginError').textContent='共有キーの全文、または旧版のウェブアプリ URL（末尾が /exec）を入力してください。';
     return;
   }
   request('list');
 };
 $('logout').onclick=()=>{login.reset();location.reload();};
 $('invite').onclick=async()=>{
-  const id=login.elements.url.value.match(endpoint)[1];
-  const url=location.origin+location.pathname+'#gas='+id;
+  const url=location.origin+location.pathname;
   try {
     await navigator.clipboard.writeText(url);
     $('copied').textContent='コピーしました。共有キーは別途お知らせください。';

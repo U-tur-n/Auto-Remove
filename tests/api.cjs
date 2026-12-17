@@ -23,15 +23,16 @@ function mockApi(path='gas/Code.gs') {
     Utilities:{getUuid:()=>'test-key'},
     SpreadsheetApp:{create:()=>book,openById:()=>book,flush(){}}
   });
-  vm.runInContext(fs.readFileSync(path,'utf8'),ctx);
+  vm.runInContext(fs.readFileSync(path,'utf8').replace("const DEPLOYMENT_ID = '';", "const DEPLOYMENT_ID = 'example';"),ctx);
   ctx.setup();
   ctx.setup();
+  assert.equal(ctx.doGet().error, 'auth');
   return obj=>ctx.doPost({postData:{contents:JSON.stringify(obj)}});
 }
 module.exports = mockApi;
 if (require.main===module) {
   const call = mockApi();
-  const api = (action,args={})=>call({action,key:'test-key',...args});
+  const api = (action,args={})=>call({action,key:'example.test-key',...args});
   assert.equal(call({action:'list'}).error,'auth');
   assert.deepEqual(api('list').tasks,[]);
   const id='my-id',task={id,title:'Test',category:'test',assignee:'',note:'',startDate:'',endDate:'',milestone:false,progress:0,status:'not_started'};

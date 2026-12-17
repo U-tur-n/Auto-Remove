@@ -1,4 +1,8 @@
 // Standalone Google Apps Script (V8). Run setup once as the owner.
+// Paste the ID between /s/ and /exec from the Web App URL before running setup.
+const DEPLOYMENT_ID = '';
+// Set this to reuse an existing spreadsheet with a Tasks tab.
+const TARGET_SHEET_ID = '';
 const INITIAL = [];
 const FIELDS = ['id','category','assignee','title','startDate','endDate','progress','status','milestone','note'];
 const CATEGORIES = ['bno','attitude','cato','hardware','test'];
@@ -9,7 +13,13 @@ function setup() {
   lock.waitLock(15000);
   try {
     const props = PropertiesService.getScriptProperties();
-    let id = props.getProperty('SHEET_ID');
+    if (!/^[\w-]+$/.test(DEPLOYMENT_ID)) throw new Error('ウェブアプリの DEPLOYMENT_ID を設定してください。');
+    let id = TARGET_SHEET_ID || props.getProperty('SHEET_ID');
+    if (id) {
+      const sheet = SpreadsheetApp.openById(id).getSheetByName('Tasks');
+      if (!sheet) throw new Error('Tasks タブを確認してください。');
+      read_(sheet);
+    }
     if (!id) {
       const book = SpreadsheetApp.create('チームプロジェクト進捗表');
       const sheet = book.getSheets()[0].setName('Tasks');
@@ -22,9 +32,13 @@ function setup() {
       if (INITIAL.length) write_(sheet, 2, INITIAL.map(task => validate_(task)));
       SpreadsheetApp.flush();
       id = book.getId();
-      props.setProperty('SHEET_ID', id);
     }
-    if (!props.getProperty('TEAM_KEY')) props.setProperty('TEAM_KEY', Utilities.getUuid());
+    props.setProperty('SHEET_ID', id);
+    const prefix = DEPLOYMENT_ID + '.';
+    const current = props.getProperty('TEAM_KEY') || '';
+    if (!current.startsWith(prefix) || current.length <= prefix.length) {
+      props.setProperty('TEAM_KEY', prefix + Utilities.getUuid());
+    }
     console.log('https://docs.google.com/spreadsheets/d/' + id + '/edit');
     console.log('共有キーは「プロジェクトの設定」→「スクリプト プロパティ」の TEAM_KEY です。');
   } finally {
@@ -80,6 +94,11 @@ function reply_(data) {
   return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON);
 }
 
+// Public health checks must never return task data.
+function doGet() {
+  return reply_({error:'auth'});
+}
+
 function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
@@ -87,7 +106,7 @@ function doPost(e) {
     const req = JSON.parse(e.postData.contents);
     const props = PropertiesService.getScriptProperties();
     const key = props.getProperty('TEAM_KEY');
-    if (!key || key !== req.key) return reply_({error:'auth'});
+    if (!DEPLOYMENT_ID || !key || !key.startsWith(DEPLOYMENT_ID + '.') || key !== req.key) return reply_({error:'auth'});
     if (!lock.tryLock(10000)) return reply_({error:'busy'});
     const sheet = SpreadsheetApp.openById(props.getProperty('SHEET_ID')).getSheetByName('Tasks');
     let tasks = read_(sheet);
