@@ -61,3 +61,10 @@ dialog::backdrop{background:#101e3e70}
 #signIn{font-weight:600;border-radius:24px;color:#1f2937;border-color:#a4acb7;margin-top:10px}
 #signIn:enabled:hover{background:#f1f6ff}
 #account{font-size:13px;color:#52677e;overflow-wrap:anywhere}
+#admin,#pending{margin-top:16px;background:white;border:1px solid #ced9e7;border-radius:12px;padding:14px 16px}
+#pending{background:#f3f7ff;color:#1f4787}
+#summary{cursor:pointer;font-weight:700}
+#summary.waiting{color:#194eb6}
+.member{border-top:1px solid #e4eaf2;padding:12px 0}
+.member strong{overflow-wrap:anywhere}
+.member span{color:#536783;font-size:12px;margin-right:auto}

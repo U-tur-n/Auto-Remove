@@ -4,11 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="strict-origin-when-cross-origin">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; connect-src https://accounts.google.com https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https://accounts.google.com; script-src 'self' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; connect-src https://accounts.google.com https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:,">
 <title>チームプロジェクト進捗表（ガントチャート）</title>
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 <script src="https://accounts.google.com/gsi/client" defer></script>
-<script src="app.js?v=3" defer></script>
+<script src="app.js?v=4" defer></script>
 </head>
 <body>
 <header><div class="wrap flex">
@@ -20,12 +21,17 @@
 <div class="intro">
 <small>TEAM GANTT</small>
 <h2>進捗表にログイン</h2>
-<p>チームに登録された Google アカウントで、タスクを確認・編集できます。</p>
+<p>初回ログイン時に、Google アカウントのメールアドレスを管理者に送って利用を申請します。</p>
 <div id="login">
 <button id="signIn" disabled>Google でログイン</button>
+<div id="pending" hidden role="status">
+<strong>管理者の承認を待っています</strong>
+<p>この画面は約1分ごとに承認状況を確認します。閉じた場合は同じアカウントでログインしてください。</p>
+<button id="check">承認状況を確認</button>
+</div>
 <p role="alert" id="loginError">ログイン設定を確認中…</p>
 </div>
-<p>ログインに使用するのはメールアドレスとアカウントの識別情報です。チームへの登録は管理者にご依頼ください。</p>
+<p>管理者の承認後、タスクを閲覧・編集できます。承認は次回のログインにも引き継がれます。</p>
 <a href="https://github.com/U-tur-n/Auto-Remove#readme" target="_blank" rel="noopener">管理者向けの設定手順 ↗</a>
 </div>
 <div class="sample" aria-hidden="true">
@@ -39,6 +45,11 @@
 </section>
 <section id="board" hidden>
 <div class="flex"><h2>タスク概要</h2><span id="account"></span><span id="sync" role="status"></span><button id="refresh">更新</button></div>
+<details id="admin" hidden>
+<summary id="summary"></summary>
+<p>管理者専用です。申請者のアドレスを確認してから承認してください。新しい申請は「更新」で確認できます。</p>
+<div id="members"></div>
+</details>
 <div id="stats"></div>
 <div class="flex controls">
 <button id="chart">チャート</button><button id="list">期限順リスト</button>

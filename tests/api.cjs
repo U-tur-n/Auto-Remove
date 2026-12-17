@@ -19,7 +19,7 @@ function mockApi(path='gas/Code.gs') {
   };
   const book = {getOwner:()=>({getEmail:()=>'owner@example.com'}),getId:()=>1,getSheets:()=>[sheet],getSheetByName:()=>sheet};
   const ctx = vm.createContext({
-    PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k]??null,setProperty:(k,v)=>props[k]=v,deleteProperty:k=>delete props[k]})},
+    PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k]??null,setProperty:(k,v)=>props[k]=v,deleteProperty:k=>delete props[k],getProperties:()=>({...props})})},
     LockService:{getScriptLock:()=>({waitLock(){},tryLock:()=>true,hasLock:()=>true,releaseLock(){}})},
     ContentService:{MimeType:{JSON:1},createTextOutput:s=>({setMimeType:()=>JSON.parse(s)})},
     Utilities:{getUuid:require('node:crypto').randomUUID},
@@ -35,7 +35,7 @@ function mockApi(path='gas/Code.gs') {
       }
       assert.equal(url,'https://openidconnect.googleapis.com/v1/userinfo');
       const code=options.headers.Authorization.slice(7);
-      return response({sub:'google-account',email_verified:code!=='unverified',
+      return response({sub:code==='other'?'guest-sub':'owner-sub',email_verified:code!=='unverified',
         email:code==='other'?'guest@example.com':'Owner@EXAMPLE.COM'});
     }},
     SpreadsheetApp:{create:()=>book,openById:()=>book,flush(){}}
@@ -51,20 +51,33 @@ function mockApi(path='gas/Code.gs') {
 module.exports = mockApi;
 if (require.main===module) {
   const call = mockApi();
-  assert.equal(call.props.EDITOR_EMAILS,'owner@example.com');
+  assert.equal(call.props.ADMIN_EMAIL,'owner@example.com');
   for(const action of ['list','add','delete','update']) {
     assert.deepEqual(call({action,email:'owner@example.com',key:'legacy'}),{error:'auth'});
   }
-  assert.deepEqual(call({action:'login',code:'other',email:'owner@example.com'}),{error:'forbidden'});
   assert.deepEqual(call({action:'login',code:'invalid'}),{error:'oauth'});
   assert.deepEqual(call({action:'login',code:'unverified'}),{error:'auth'});
-  call.props.EDITOR_EMAILS += ', guest@example.com';
-  const guest=call({action:'login',code:'other'}).session;
-  assert.deepEqual(call({action:'list',session:guest}).tasks,[]);
-  call.props.EDITOR_EMAILS='owner@example.com';
-  assert.deepEqual(call({action:'delete',session:guest}),{error:'forbidden'});
   const {session}=call({action:'login',code:'owner'});
   const api = (action,args={})=>call({action,session,...args});
+  const apply=()=>call({action:'login',code:'other',email:'owner@example.com'}).session;
+  const first=apply();
+  assert.deepEqual(call({action:'list',session:first}),{error:'pending'});
+  const pending=api('list').members[0];
+  assert.equal(pending.email,'guest@example.com');
+  assert.deepEqual(call({action:'approve',session:first,...pending}),{error:'pending'});
+  assert.equal(api('reject',pending).changed,true);
+  const guest=apply();
+  assert.deepEqual(call({action:'list',session:first}),{error:'forbidden'});
+  assert.equal(api('approve',pending).changed,false);
+  const entry=api('list').members[0];
+  assert.equal(api('approve',entry).changed,true);
+  assert.deepEqual(call({action:'list',session:guest}),{tasks:[]});
+  const next=apply();
+  assert.deepEqual(call({action:'list',session:next}),{tasks:[]});
+  assert.deepEqual(call({action:'revoke',session:guest,...entry}),{error:'forbidden'});
+  assert.equal(api('revoke',entry).changed,true);
+  assert.deepEqual(call({action:'delete',session:guest}),{error:'forbidden'});
+  assert.deepEqual(call({action:'list',session:next}),{error:'forbidden'});
   assert.deepEqual(api('list').tasks,[]);
   const id='my-id',task={id,title:'Test',category:'test',assignee:'',note:'',startDate:'',endDate:'',milestone:false,progress:0,status:'not_started'};
   assert.equal(api('add',{id,task:{...task,startDate:'2026-02-30'}}).error,'invalid');

@@ -31,13 +31,13 @@ function setup() {
       id = book.getId();
     }
     props.setProperty('SHEET_ID', id);
-    if (props.getProperty('EDITOR_EMAILS') === null) {
-      const owner = SpreadsheetApp.openById(id).getOwner();
-      if (!owner || !owner.getEmail()) throw new Error('EDITOR_EMAILS を設定してください。');
-      props.setProperty('EDITOR_EMAILS', owner.getEmail().toLowerCase());
-    }
+    const owner = SpreadsheetApp.openById(id).getOwner();
+    if (!owner || !owner.getEmail()) throw new Error('シートの所有者を確認できません。');
+    const email = owner.getEmail().toLowerCase();
+    if (props.getProperty('ADMIN_EMAIL') !== email) props.deleteProperty('ADMIN_SUB');
+    props.setProperty('ADMIN_EMAIL',email);
     props.deleteProperty('TEAM_KEY');
-    console.log(configured_(props) ? '認証設定を確認しました。' : 'Google OAuth と EDITOR_EMAILS の設定を確認してください。');
+    console.log(configured_(props) ? '認証設定を確認しました。' : 'Google OAuth の設定を確認してください。');
   } finally {
     lock.releaseLock();
   }
@@ -96,13 +96,64 @@ function reply_(data) {
 const PAGE_ORIGIN = 'https://u-tur-n.github.io';
 const SESSION_SECONDS = 3600;
 
-function editors_(props) {
-  return (props.getProperty('EDITOR_EMAILS') || '').toLowerCase().split(/[,;\s]+/).filter(Boolean);
+function members_(props) {
+  const all = props.getProperties();
+  return Object.keys(all).filter(k => k.startsWith('member:')).map(k => {
+    const entry = JSON.parse(all[k]);
+    return {subject:k.slice(7), email:entry.email, status:entry.status, revision:entry.revision, requested:entry.requested};
+  });
+}
+
+// The caller holds the script lock. Each application has a distinct revision.
+// Revoking a membership invalidates every session created under that revision.
+function register_(props, user) {
+  const email = user.email.trim().toLowerCase();
+  const subject = user.sub;
+  require_(typeof subject === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(subject));
+  const owner = email === props.getProperty('ADMIN_EMAIL');
+  let revision;
+  if (owner) {
+    const admin = props.getProperty('ADMIN_SUB');
+    if (admin && admin !== subject) return reply_({error:'forbidden'});
+    if (!admin) props.setProperty('ADMIN_SUB',subject);
+    revision = 'owner';
+  } else {
+    const key = 'member:' + subject;
+    const current = JSON.parse(props.getProperty(key) || 'null');
+    if (!current || current.email !== email) {
+      const members = members_(props);
+      if (members.length >= 300 || members.filter(m=>m.status==='pending').length >= 100) {
+        return reply_({error:'capacity'});
+      }
+      revision = Utilities.getUuid();
+      props.setProperty(key, JSON.stringify({email,revision,status:'pending',requested:Date.now()}));
+    } else {
+      revision = current.revision;
+    }
+  }
+  const session = Utilities.getUuid() + Utilities.getUuid();
+  CacheService.getScriptCache().put('login:' + session, JSON.stringify({subject,email,revision}), SESSION_SECONDS);
+  return reply_({session,email});
+}
+
+function decide_(props, req) {
+  require_(typeof req.subject === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(req.subject));
+  const key = 'member:' + req.subject;
+  const member = JSON.parse(props.getProperty(key) || 'null');
+  const expected = req.action === 'revoke' ? 'approved' : 'pending';
+  if (!member || member.revision !== req.revision || member.status !== expected) return false;
+  if (req.action === 'approve') {
+    member.status = 'approved';
+    props.setProperty(key, JSON.stringify(member));
+  } else {
+    props.deleteProperty(key);
+  }
+  return true;
 }
 
 function configured_(props) {
   return !!(props.getProperty('GOOGLE_CLIENT_ID') && props.getProperty('GOOGLE_CLIENT_SECRET')
-    && props.getProperty('SHEET_ID') && editors_(props).length);
+    && props.getProperty('SHEET_ID') && props.getProperty('ADMIN_EMAIL'));
 }
 
 function doGet() {
@@ -111,7 +162,7 @@ function doGet() {
   return reply_({clientId:props.getProperty('GOOGLE_CLIENT_ID')});
 }
 
-function login_(props, code) {
+function login_(props, code, lock) {
   if (typeof code !== 'string' || !code || code.length > 4096) return reply_({error:'auth'});
   const exchange = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', {
     method:'post', followRedirects:false, muteHttpExceptions:true,
@@ -132,11 +183,8 @@ function login_(props, code) {
   if (!user.sub || user.email_verified !== true || typeof user.email !== 'string') {
     return reply_({error:'auth'});
   }
-  const email = user.email.toLowerCase();
-  if (!editors_(props).includes(email)) return reply_({error:'forbidden'});
-  const session = Utilities.getUuid() + Utilities.getUuid();
-  CacheService.getScriptCache().put('login:' + session, email, SESSION_SECONDS);
-  return reply_({session, email});
+  if (!lock.tryLock(10000)) return reply_({error:'busy'});
+  return register_(props, user);
 }
 
 function doPost(e) {
@@ -146,7 +194,7 @@ function doPost(e) {
     const req = JSON.parse(e.postData.contents);
     const props = PropertiesService.getScriptProperties();
     if (!configured_(props)) return reply_({error:'setup'});
-    if (req.action === 'login') return login_(props, req.code);
+    if (req.action === 'login') return login_(props, req.code, lock);
     if (typeof req.session !== 'string' || !/^[a-f0-9-]{72}$/.test(req.session)) {
       return reply_({error:'auth'});
     }
@@ -157,11 +205,23 @@ function doPost(e) {
       return reply_({ok:true});
     }
     if (!lock.tryLock(10000)) return reply_({error:'busy'});
-    const email = cache.get(cacheKey);
-    if (!email) return reply_({error:'auth'});
-    if (!editors_(props).includes(email)) {
-      cache.remove(cacheKey);
-      return reply_({error:'forbidden'});
+    const identity = JSON.parse(cache.get(cacheKey) || 'null');
+    if (!identity) return reply_({error:'auth'});
+    const {subject,email,revision} = identity;
+    const admin = revision === 'owner' && subject === props.getProperty('ADMIN_SUB')
+      && email === props.getProperty('ADMIN_EMAIL');
+    if (!admin) {
+      const member = JSON.parse(props.getProperty('member:' + subject) || 'null');
+      if (!member || member.email !== email || member.revision !== revision) {
+        cache.remove(cacheKey);
+        return reply_({error:'forbidden'});
+      }
+      if (member.status !== 'approved') return reply_({error:'pending'});
+    }
+    if (['approve','reject','revoke'].includes(req.action)) {
+      if (!admin) return reply_({error:'forbidden'});
+      const changed = decide_(props,req);
+      return reply_({members:members_(props), changed});
     }
     const sheet = SpreadsheetApp.openById(props.getProperty('SHEET_ID')).getSheetByName('Tasks');
     let tasks = read_(sheet);
@@ -186,7 +246,7 @@ function doPost(e) {
       SpreadsheetApp.flush();
       tasks = read_(sheet);
     }
-    return reply_({tasks});
+    return reply_(admin ? {tasks,members:members_(props)} : {tasks});
   } catch (err) {
     return reply_({error:err.message === 'invalid' ? 'invalid' : 'server'});
   } finally {

@@ -83,7 +83,8 @@ function render() {
 
 const errors = {
   auth:'ログインの有効期限が切れました。もう一度ログインしてください。',
-  forbidden:'このアカウントにはアクセス権がありません。管理者に登録を依頼してください。',
+  forbidden:'このアカウントにはアクセス権がありません。申請状況を管理者に確認してください。',
+  capacity:'申請数の上限に達しました。管理者にお問い合わせください。',
   setup:'管理者による Google ログインの設定が必要です。設定後に再読み込みしてください。',
   oauth:'Google 認証に失敗しました。再度ログインするか、管理者に OAuth 設定の確認を依頼してください。',
   busy:'他の操作を処理中です。少し待ってから再度お試しください。',
@@ -102,8 +103,47 @@ async function api(body) {
   return response.json();
 }
 
+function showMembers(members) {
+  $('admin').hidden = !Array.isArray(members);
+  $('members').replaceChildren();
+  if (!Array.isArray(members)) return;
+  const waiting = members.filter(m=>m.status==='pending');
+  $('summary').textContent = 'ログイン申請・メンバー管理　承認待ち ' + waiting.length + ' 件';
+  $('summary').classList.toggle('waiting',waiting.length>0);
+  if (!members.length) $('members').textContent='申請者・承認済みのメンバーはいません。';
+  const labels = {approve:'承認',reject:'却下',revoke:'権限を取り消す'};
+  for (const m of [...waiting,...members.filter(m=>m.status==='approved')]) {
+    const row = document.createElement('div');
+    row.className = 'member flex';
+    const email = document.createElement('strong');
+    email.textContent = m.email;
+    const badge = document.createElement('span');
+    const pending = m.status==='pending';
+    badge.textContent = (pending?'申請中':'承認済み')+' ・ '+new Date(m.requested).toLocaleDateString('ja-JP')+' 申請';
+    row.append(email,badge);
+    for (const action of pending?['approve','reject']:['revoke']) {
+      const button = document.createElement('button');
+      button.textContent = labels[action];
+      button.className = action==='approve'?'primary':'';
+      button.onclick = ()=>{
+        const question = {
+          approve:'に全タスクの閲覧・編集・削除を許可しますか？',
+          reject:'の申請を却下しますか？',
+          revoke:'の閲覧・編集権限を取り消しますか？'
+        };
+        if (confirm(m.email+question[action])) request(action,{subject:m.subject,revision:m.revision});
+      };
+      row.append(button);
+    }
+    $('members').append(row);
+  }
+}
+
 function clearBoard(message) {
   session = '';
+  showMembers(null);
+  $('pending').hidden = true;
+  $('signIn').hidden = false;
   tasks = [];
   before = undefined;
   editor.close();
@@ -173,8 +213,19 @@ async function request(action, data={}) {
   $('sync').className = '';
   try {
     const result = await api({action,session,...data});
+    if (result.error==='pending') {
+      $('pending').hidden = $('logout').hidden = false;
+      $('signIn').hidden = true;
+      $('loginError').textContent = '';
+      return;
+    }
     if (['auth','forbidden','setup'].includes(result.error)) {
       clearBoard(errors[result.error]);
+      return;
+    }
+    if (Array.isArray(result.members)) showMembers(result.members);
+    if (typeof result.changed==='boolean') {
+      message.textContent = result.changed ? '権限を更新しました。' : '別の画面で変更済みです。最新の一覧を表示しています。';
       return;
     }
     if (Array.isArray(result.tasks)) {
@@ -189,6 +240,7 @@ async function request(action, data={}) {
     }
     if (!Array.isArray(result.tasks)) throw new Error();
     $('loginError').textContent = '';
+    $('pending').hidden = true;
     $('welcome').hidden = true;
     $('board').hidden = $('logout').hidden = false;
     editor.close();
@@ -249,8 +301,8 @@ $('invite').onclick=async()=>{
   const url=location.origin+location.pathname;
   try {
     await navigator.clipboard.writeText(url);
-    $('copied').textContent='コピーしました。登録済みのアカウントで開けます。';
+    $('copied').textContent='コピーしました。初回ログイン時に利用申請が届きます。';
   } catch { $('copied').textContent=url; }
 };
-$('refresh').onclick=()=>request('list');
+$('check').onclick=$('refresh').onclick=()=>request('list');
 setInterval(()=>{if(session && !document.hidden && !editor.open && !busy) request('list');},60000);
